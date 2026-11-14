@@ -50,9 +50,16 @@ def train_tokenizer(tokenizer: Tokenizer, trainer: trainers.BpeTrainer, dataset:
     tokenizer.save(tokenizer_file)
     return tokenizer
 
-def encode(dataset: Dataset, tokenizer: Tokenizer):
-    encoding = tokenizer.encode_batch(batch_iterator(dataset=dataset))
-    return {"ids": [e.ids + tokenizer.token_to_id("<|endoftext|>") for e in encoding]}
+def encode_to_bin(dataset, tokenizer: Tokenizer, bin_file = "train.bin"):
+    eos_token_id = tokenizer.token_to_id("<|endoftext|>")
+    with open(bin_file, "wb") as file:
+        for batch in batch_iterator(dataset):
+            ids = [
+                token_id 
+                for text in batch 
+                for token_id in (tokenizer.encode(text).ids + [eos_token_id])
+            ]
+            np.array(ids, dtype=np.uint16).tofile(file)
 
 def main():
 
@@ -78,12 +85,7 @@ def main():
         print("ids file already exists")
     else:
         if "train" in splits:
-                    rows = dataset["train"].map(lambda batch: encode(b), batched=True)
-                    ids = np.fromiter(
-                        [id for row in rows["ids"] for id in row],
-                        dtype=np.uint16
-                    )
-                    ids.tofile("train.bin")
+            encode_to_bin(dataset["train"], tokenizer, bin_file=ids_file)
         else:
             print("No train set in data set")
         
