@@ -5,11 +5,87 @@ import sys
 import os
 import torch
 from torch import nn
+import torch.nn.functional as F   
 
 device = "cuda" if torch.cuda.is_available() else "mps"
 
 
-class ToyLLM(nn.Module)
+
+@dataclass
+class Config:
+    vocab_size: int = 8192
+    block_size: int = 512  
+    n_layer: int = 8
+    n_head: int = 8
+    attention_dim: int = 512 
+    mlp_dim: int = 512 
+    train_batch_size: int = 32
+
+
+class Attention(nn.Module):
+    def __init__(self, cfg: Config):
+        super.__init__()
+        self.cfg = cfg
+        self.head_size = self.cfg.attention_dim/self.cfg.n_head
+        self.embedding = nn.Embedding(cfg.vocab_size, cfg.attention_dim)
+
+    def get_rope_cos_sin(self):
+        speeds = 10000 ** (-torch.arange(0, self.head_size, 2) / self.head_size)
+        angles = torch.outer(torch.arange(self.cfg.model_dim), speeds)
+        cos, sin = angles.cos(), angles.sin()
+        return cos, sin
+
+    def rope(x, cos, sin):
+        x1, x2 = x[..., 0::2], x[..., 1::2]
+        out = torch.stack((
+            x1 *cos - x2 * sin,
+            x1 * sin + x2 *cos
+        ), dim=-1)
+        return out.flatten(-2)
+
+    def forward(self, x, cos, sin):
+        x = self.embedding(x)
+        q, k , v = self.qkv(x).split(self.cfg.model_dim, dim = -1)
+        q, k , v = [
+            matrix.view(self.cfg.train_batch_size, self.cfg.block_size, self.cfg.n_head, -1).transpose(1, 2) 
+            for matrix in (q, k, v)
+            ]
+        q, k = rope(q, cos, sin), rope(k, cos, sin)
+        y = F.scaled_dot_product_attention(q, k , v, is_causal=True)
+        y = y.transpose(1,2).reshape(self.cfg.train_batch_size, self.cfg.block_size, self.cfg.model_dim)
+
+        return self.proj(y)
+
+class MLP(nn.Module):
+    def __init__(self, cfg: Config):
+        super.__init__()
+        self.cfg = cfg
+        self.head_size = self.cfg.attention_dim/self.cfg.n_head
+        self.gate = nn.Linear(self.cfg.attention_dim, self.cfg.mlp_dim, bias=False)
+        self.up = nn.Linear(self.cfg.attention_dim, self.cfg.mlp_dim, bias=False)
+        self.down = nn.Linear(self.cfg.mlp_dim, self.cfg.attention_dim, bias=False)
+
+    def forward(self, x):
+        return self.down(F.silu(self.gate(x)) * self.up(x))
+
+class Block(nn.Module):
+    def __init__(self, cfg: Config):
+        super.__init__()
+        self.cfg = cfg
+        self.head_size = self.cfg.attention_dim/self.cfg.n_head
+        self.attention = Attention(cfg=cfg)
+        self.mlp = MLP(cfg=cfg)
+
+    def forward(self, x, cos, sin):
+        x = x + self.attention(self.norm1(x), cos, sin)
+        x = x + self.mlp(self.norm2(x))
+
+        return x
+
+
+class ToyLLM(nn.Module):
+
+
 
 
 def get_tokenizer():
@@ -79,13 +155,6 @@ def get_train_batch(train_data, block_size, train_batch_size):
 
 def main():
 
-    vocab_size = 8192
-    block_size = 512 
-    n_layer = 8
-    n_head = 8
-    d_model = 512
-    train_batch_size = 32
-
     dataset_name = "roneneldan/TinyStories"
     tokenizer_file = "tokenizer.json"
     ids_file = "train.bin"
@@ -113,6 +182,10 @@ def main():
             print("No train set in data set")
         
     train_data = np.memmap(ids_file, dtype = np.uint16)
+
+
+    cfg = Config()
+    model = ToyLLM(cfg=cfg)
 
     print(dataset)
 
