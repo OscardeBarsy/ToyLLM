@@ -4,12 +4,12 @@ import numpy as np
 import sys
 import os
 import torch
-
+from torch import nn
 
 device = "cuda" if torch.cuda.is_available() else "mps"
 
 
-
+class ToyLLM(nn.Module)
 
 
 def get_tokenizer():
