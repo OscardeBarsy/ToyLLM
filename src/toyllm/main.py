@@ -8,6 +8,7 @@ from torch import nn
 import torch.nn.functional as F   
 
 device = "cuda" if torch.cuda.is_available() else "mps"
+torch.manual_seed(42)
 
 
 
@@ -102,7 +103,10 @@ class ToyLLM(nn.Module):
         x = self.embedding(idx)
         for block in self.blocks:
             x = block(x, self.cos[:self.cfg.attention_dim], self.sin[:self.cfg.attention_dim])
+        
         logits = self.head(self.norm(x))
+        if targets is None:
+            return logits
         return F.cross_entropy(
             logits.reshape(-1, self.cfg.vocab_size),
             targets.reshape(-1),
@@ -179,15 +183,17 @@ def get_train_batch(train_data, block_size, train_batch_size):
     return x, y
 
 
-def lr_at(step, cutoff = 1000):
+def lr_at(step, n_steps = 20000, cutoff = 1000, max_lr=1e-3, min_lr=1e-4):
     if step < cutoff:
-        return 1e-3 * (step + 1) / cutoff
-    p = (step - cutoff) / (20000 - cutoff)
+        return max_lr* (step + 1) / cutoff
+    p = (step - cutoff) / (n_steps - cutoff)
     cos = 0.5 * (1 + math.cos(math.pi * p))
-    return 1e-4 + (1e-3 - 1e-4) * cos
+    return min_lr + (max_lr - min_lr) * cos
 
 
-def train_loop(train_data, cfg, n_steps = 20000):
+def train_loop(model, train_data, cfg, n_steps = 20000):
+    decay = [p for p in model.parameters() if p.dim() >= 2]
+    other = [p for p in model.parameters() if p.dim() < 2]
     opt = torch.optim.AdamW(
         [{"params": decay, "weight_decay": 0.1},
         {"params": other, "weight_decay":0.0}],
@@ -204,11 +210,10 @@ def train_loop(train_data, cfg, n_steps = 20000):
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()
         opt.zero_grad(set_to_none=True)
-    model = torch.compile(raw)
 
 
-
-def infer(max_new, context_window = 512, temperature = 0.8, topk = 50):
+@torch.no_grad()
+def infer(model, idx, max_new, context_window = 512, temperature = 0.8, topk = 50):
 
     for _ in range(max_new):
         logits = model(idx[:, -context_window:])[:, -1, :] / temperature
@@ -218,6 +223,7 @@ def infer(max_new, context_window = 512, temperature = 0.8, topk = 50):
         idx = torch.cat([idx, sampled_token], dim=1)
         if sampled_token.item() == EOT:
             break
+    return idx
 
 
 def example(tokenizer, prompt, story):
@@ -257,12 +263,18 @@ def main():
             encode_to_bin(dataset["train"], tokenizer, bin_file=ids_file)
         else:
             print("No train set in data set")
+        if "validation" in splits:
+            encode_to_bin(dataset["validation"], tokenizer, bin_file=ids_file)
+        else:
+            print("No validation set in data set")
         
     train_data = np.memmap(ids_file, dtype = np.uint16)
 
 
     cfg = Config()
-    model = ToyLLM(cfg=cfg)
+    model = ToyLLM(cfg=cfg).to(device)
+    print(f"{sum(p.numel() for p in model.parameters()):,} parameters")
+    model = torch.compile(model) if device == "cuda" else model 
 
     print(dataset)
 
