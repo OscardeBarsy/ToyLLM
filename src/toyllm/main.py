@@ -220,6 +220,12 @@ def infer(max_new, context_window = 512, temperature = 0.8, topk = 50):
             break
 
 
+def example(tokenizer, prompt, story):
+    p = [U] + tokenizer.encode(prompt).ids + [A]
+    r = tokenizer.encode(story).ids + [EOT]
+    ids, labels = p + r, [-1] * len(p) + r
+    return ids[:-1], labels[1:]
+
 
 
 
