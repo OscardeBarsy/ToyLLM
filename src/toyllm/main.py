@@ -112,6 +112,8 @@ class ToyLLM(nn.Module):
 
 
 
+
+
 def get_tokenizer():
     tokenizer = Tokenizer(models.BPE())
 
@@ -176,6 +178,33 @@ def get_train_batch(train_data, block_size, train_batch_size):
     x, y = batch[:, :-1], batch[:, 1:]
     return x, y
 
+
+def lr_at(step, cutoff = 1000):
+    if step < cutoff:
+        return 1e-3 * (step + 1) / cutoff
+    p = (step - cutoff) / (20000 - cutoff)
+    cos = 0.5 * (1 + math.cos(math.pi * p))
+    return 1e-4 + (1e-3 - 1e-4) * cos
+
+
+def train_loop(train_data, cfg, n_steps = 20000):
+    opt = torch.optim.AdamW(
+        [{"params": decay, "weight_decay": 0.1},
+        {"params": other, "weight_decay":0.0}],
+        lr = 1e-3, betas = (0.9, 0.95)
+    )
+    for step in range(n_steps):
+        for g in opt.param_groups:
+            g["lr"] = lr_at(step)
+        for _ in range(2):
+            x, y = get_train_batch(train_data, cfg.block_size, cfg.train_batch_size)
+            with torch.autocast(device_type=device, dtype=torch.bfloat16):
+                loss = model(x, y) / 2
+            loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        opt.step()
+        opt.zero_grad(set_to_none=True)
+        
 
 def main():
 
