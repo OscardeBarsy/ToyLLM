@@ -22,29 +22,28 @@ class Config:
     train_batch_size: int = 32
 
 
+def get_rope_cos_sin(cfg, base = 10000):
+    head_size = cfg.attention_dim // cfg.n_head
+    speeds = base ** (-torch.arange(0, self.head_size, 2) / self.head_size)
+    positions = torch.arange(self.cfg.model_dim)
+    angles = torch.outer(positions, speeds)
+    return angles.cos(), angles.sin()
+
+def rope(x, cos, sin):
+    x1, x2 = x[..., 0::2], x[..., 1::2]
+    out = torch.stack((
+        x1 *cos - x2 * sin,
+        x1 * sin + x2 *cos
+    ), dim=-1)
+    return out.flatten(-2).type_as(x)
+
 class Attention(nn.Module):
     def __init__(self, cfg: Config):
         super.__init__()
         self.cfg = cfg
-        self.head_size = self.cfg.attention_dim/self.cfg.n_head
-        self.embedding = nn.Embedding(cfg.vocab_size, cfg.attention_dim)
 
-    def get_rope_cos_sin(self):
-        speeds = 10000 ** (-torch.arange(0, self.head_size, 2) / self.head_size)
-        angles = torch.outer(torch.arange(self.cfg.model_dim), speeds)
-        cos, sin = angles.cos(), angles.sin()
-        return cos, sin
-
-    def rope(x, cos, sin):
-        x1, x2 = x[..., 0::2], x[..., 1::2]
-        out = torch.stack((
-            x1 *cos - x2 * sin,
-            x1 * sin + x2 *cos
-        ), dim=-1)
-        return out.flatten(-2)
 
     def forward(self, x, cos, sin):
-        x = self.embedding(x)
         q, k , v = self.qkv(x).split(self.cfg.model_dim, dim = -1)
         q, k , v = [
             matrix.view(self.cfg.train_batch_size, self.cfg.block_size, self.cfg.n_head, -1).transpose(1, 2) 
@@ -60,7 +59,6 @@ class MLP(nn.Module):
     def __init__(self, cfg: Config):
         super.__init__()
         self.cfg = cfg
-        self.head_size = self.cfg.attention_dim/self.cfg.n_head
         self.gate = nn.Linear(self.cfg.attention_dim, self.cfg.mlp_dim, bias=False)
         self.up = nn.Linear(self.cfg.attention_dim, self.cfg.mlp_dim, bias=False)
         self.down = nn.Linear(self.cfg.mlp_dim, self.cfg.attention_dim, bias=False)
@@ -72,9 +70,10 @@ class Block(nn.Module):
     def __init__(self, cfg: Config):
         super.__init__()
         self.cfg = cfg
-        self.head_size = self.cfg.attention_dim/self.cfg.n_head
         self.attention = Attention(cfg=cfg)
         self.mlp = MLP(cfg=cfg)
+        self.norm1 = nn.RMSNorm(cfg.attention_dim)
+        self.norm2 = nn.RMSNorm(cfg.attention_dim)
 
     def forward(self, x, cos, sin):
         x = x + self.attention(self.norm1(x), cos, sin)
@@ -84,6 +83,31 @@ class Block(nn.Module):
 
 
 class ToyLLM(nn.Module):
+    def __init__(self, cfg: Config):
+        super.__init__()
+        self.cfg = cfg
+        self.embedding = nn.Embedding(cfg.vocab_size, cfg.attention_dim)
+        self.blocks = nn.ModuleList(
+            [Block(cfg=cfg) for _ in range(cfg.n_layer)]
+        )
+        self.norm = nn.RMSNorm(cfg.attention_dim)
+        self.head = nn.Linear(cfg.attention_dim, cfg.vocab_size, bias=False)
+        self.head.weight = self.embedding.weight
+        cos, sin = get_rope_cos_sin(cfg=cfg)
+        self.register_buffer("cos", cos, persistent=False)
+        self.register_buffer("sin", sin, persistent=False)
+        self.apply(self.__init__)
+
+    def forward(self, idx, targets=None):
+        x = self.embedding(idx)
+        for block in self.blocks:
+            x = block(x, self.cos[:self.cfg.attention_dim], self.sin[:self.cfg.attention_dim])
+        logits = self.head(self.norm(x))
+        return F.cross_entropy(
+            logits.reshape(-1, self.cfg.vocab_size),
+            targets.reshape(-1),
+            ignore_index=-1
+        )
 
 
 
