@@ -22,9 +22,9 @@ def get_tokenizer():
     tokenizer.decoder = decoders.ByteLevel()
     return tokenizer
 
-def get_trainer():
+def get_trainer(vocab_size):
     trainer = trainers.BpeTrainer(
-        vocab_size=8192,
+        vocab_size=vocab_size,
         special_tokens=[
             "<|endoftext|>",
             "<|user|>",
@@ -70,17 +70,28 @@ def encode_to_bin(dataset, tokenizer: Tokenizer, bin_file = "train.bin"):
             np.array(ids, dtype=np.uint16).tofile(file)
 
 
-def get_batch():
+def get_train_batch(train_data, block_size, train_batch_size):
+    starting_points = torch.randint(len(train_data) - block_size -1, (train_batch_size,)).tolist()
+    batch = torch.stack([torch.from_numpy(data[i : i + block_size + 1].astype(np.int64)) for i in starting_points])
+    x, y = batch[:, :-1], batch[:, 1:]
+    return x, y
 
 
 def main():
+
+    vocab_size = 8192
+    block_size = 512 
+    n_layer = 8
+    n_head = 8
+    d_model = 512
+    train_batch_size = 32
 
     dataset_name = "roneneldan/TinyStories"
     tokenizer_file = "tokenizer.json"
     ids_file = "train.bin"
 
     dataset, splits = get_dataset(dataset_name=dataset_name)
-    trainer = get_trainer()
+    trainer = get_trainer(vocab_size)
 
     if os.path.exists(tokenizer_file):
         print("tokenizer already exists")
@@ -101,7 +112,7 @@ def main():
         else:
             print("No train set in data set")
         
-
+    train_data = np.memmap(ids_file, dtype = np.uint16)
 
     print(dataset)
 
