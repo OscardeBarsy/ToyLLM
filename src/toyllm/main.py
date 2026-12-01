@@ -3,6 +3,14 @@ from datasets import load_dataset, load_dataset_builder, get_dataset_split_names
 import numpy as np
 import sys
 import os
+import torch
+
+
+device = "cuda" if torch.cuda.is_available() else "mps"
+
+
+
+
 
 def get_tokenizer():
     tokenizer = Tokenizer(models.BPE())
@@ -60,6 +68,10 @@ def encode_to_bin(dataset, tokenizer: Tokenizer, bin_file = "train.bin"):
                 for token_id in (tokenizer.encode(text).ids + [eos_token_id])
             ]
             np.array(ids, dtype=np.uint16).tofile(file)
+
+
+def get_batch():
+
 
 def main():
 
