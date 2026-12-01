@@ -18,7 +18,7 @@ class Config:
     n_layer: int = 8
     n_head: int = 8
     attention_dim: int = 512 
-    mlp_dim: int = 512 
+    mlp_dim: int = 1536
     train_batch_size: int = 32
 
 
@@ -204,7 +204,25 @@ def train_loop(train_data, cfg, n_steps = 20000):
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()
         opt.zero_grad(set_to_none=True)
-        
+    model = torch.compile(raw)
+
+
+
+def infer(max_new, context_window = 512, temperature = 0.8, topk = 50):
+
+    for _ in range(max_new):
+        logits = model(idx[:, -context_window:])[:, -1, :] / temperature
+        topk_cutoff = torch.topk(logits, 50).values[:, [-1]]
+        logits[logits < topk_cutoff] = float("-inf")
+        sampled_token = torch.multinomial(logits.softmax(-1), 1)
+        idx = torch.cat([idx, sampled_token], dim=1)
+        if sampled_token.item() == EOT:
+            break
+
+
+
+
+
 
 def main():
 
