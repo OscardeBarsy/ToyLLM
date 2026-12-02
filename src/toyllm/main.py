@@ -175,10 +175,22 @@ def encode_to_bin(dataset, tokenizer: Tokenizer, bin_file = "train.bin"):
             ]
             np.array(ids, dtype=np.uint16).tofile(file)
 
+        
+def infer(model, idx, max_new, context_window = 512, temperature = 0.8, topk = 50):
 
-def get_train_batch(train_data, block_size, train_batch_size):
-    starting_points = torch.randint(len(train_data) - block_size -1, (train_batch_size,)).tolist()
-    batch = torch.stack([torch.from_numpy(data[i : i + block_size + 1].astype(np.int64)) for i in starting_points])
+    for _ in range(max_new):
+        logits = model(idx[:, -context_window:])[:, -1, :] / temperature
+        topk_cutoff = torch.topk(logits, 50).values[:, [-1]]
+        logits[logits < topk_cutoff] = float("-inf")
+        sampled_token = torch.multinomial(logits.softmax(-1), 1)
+        idx = torch.cat([idx, sampled_token], dim=1)
+        if sampled_token.item() == EOT:
+            break
+
+def get_batch(data, split, cfg):
+    data = data[split]
+    starting_points = torch.randint(len(data) - cfg.block_size -1, (cfg.train_batch_size,)).tolist()
+    batch = torch.stack([torch.from_numpy(data[i : i + cfg.block_size + 1].astype(np.int64)) for i in starting_points])
     x, y = batch[:, :-1], batch[:, 1:]
     return x, y
 
@@ -191,25 +203,7 @@ def lr_at(step, n_steps = 20000, cutoff = 1000, max_lr=1e-3, min_lr=1e-4):
     return min_lr + (max_lr - min_lr) * cos
 
 
-def train_loop(model, train_data, cfg, n_steps = 20000):
-    decay = [p for p in model.parameters() if p.dim() >= 2]
-    other = [p for p in model.parameters() if p.dim() < 2]
-    opt = torch.optim.AdamW(
-        [{"params": decay, "weight_decay": 0.1},
-        {"params": other, "weight_decay":0.0}],
-        lr = 1e-3, betas = (0.9, 0.95)
-    )
-    for step in range(n_steps):
-        for g in opt.param_groups:
-            g["lr"] = lr_at(step)
-        for _ in range(2):
-            x, y = get_train_batch(train_data, cfg.block_size, cfg.train_batch_size)
-            with torch.autocast(device_type=device, dtype=torch.bfloat16):
-                loss = model(x, y) / 2
-            loss.backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-        opt.step()
-        opt.zero_grad(set_to_none=True)
+
 
 
 @torch.no_grad()
@@ -226,6 +220,19 @@ def infer(model, idx, max_new, context_window = 512, temperature = 0.8, topk = 5
     return idx
 
 
+@torch.no_grad()
+def val_loss(model, data, n = 50):
+
+    model.eval()
+    total = 0.0
+    for _ in range(n):
+        x, y = get_batch(data, validation, model.cfg)
+        with torch.autocast(device_type=device, dtype=torch.bfloat16):
+            total += model(x, y).item()
+    model.train()
+    return total/n
+
+
 def example(tokenizer, prompt, story):
     p = [U] + tokenizer.encode(prompt).ids + [A]
     r = tokenizer.encode(story).ids + [EOT]
@@ -233,7 +240,25 @@ def example(tokenizer, prompt, story):
     return ids[:-1], labels[1:]
 
 
-
+def train_loop(model, train_data, cfg, n_steps = 20000, accumulator = 2):
+    decay = [p for p in model.parameters() if p.dim() >= 2]
+    other = [p for p in model.parameters() if p.dim() < 2]
+    opt = torch.optim.AdamW(
+        [{"params": decay, "weight_decay": 0.1},
+        {"params": other, "weight_decay":0.0}],
+        lr = 1e-3, betas = (0.9, 0.95)
+    )
+    for step in range(n_steps):
+        for g in opt.param_groups:
+            g["lr"] = lr_at(step)
+        for _ in range(accumulator):
+            x, y = get_train_batch(train_data, cfg.block_size, cfg.train_batch_size)
+            with torch.autocast(device_type=device, dtype=torch.bfloat16):
+                loss = model(x, y) / accumulator
+            loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        opt.step()
+        opt.zero_grad(set_to_none=True)
 
 
 def main():
