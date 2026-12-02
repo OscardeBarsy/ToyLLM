@@ -9,10 +9,11 @@ from torch import nn
 import torch.nn.functional as F
 from dataclasses import dataclass
 
-device = "cuda" if torch.cuda.is_available() else "mps"
+device = "cuda" if torch.cuda.is_available() else "cpu"
+print(torch.cuda.is_available())
 torch.manual_seed(42)
 
-EOT = 1  
+EOT = 0  
 
 
 @dataclass
@@ -147,7 +148,7 @@ def get_dataset(dataset_name: str):
 
 def batch_iterator(dataset: Dataset, batch_size: int = 1000):
     tok_dataset = dataset.select_columns("text")
-    for batch in tok_dataset.iter(batched=True, batch_size=batch_size):
+    for batch in tok_dataset.iter(batch_size=batch_size):
         yield batch["text"]
 
 
@@ -306,7 +307,7 @@ def main():
     print("Starting training...")
     train_loop(model, train_data, cfg, n_steps=20000)
 
-
+    torch.save(model.state_dict(), "toyllm.pt")
     vl = val_loss(model, val_data, n=20, cfg=cfg)
     print(f"Val loss: {vl:.4f}")
 
@@ -315,6 +316,7 @@ def main():
     prompt_ids = tokenizer.encode(prompt).ids
     idx = torch.tensor([prompt_ids], dtype=torch.long, device=device)
     generated = infer(model, idx, max_new=100)
+
     print(f"\nPrompt: {prompt}")
     print(f"Generated: {tokenizer.decode(generated[0].tolist(), skip_special_tokens=True)}")
 
